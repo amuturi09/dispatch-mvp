@@ -597,3 +597,42 @@ def test_card_pdf_unknown_variant_404(main_mod):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(main_mod.card_pdf("nope"))
     assert exc.value.status_code == 404
+
+
+# --- phone normalization to E.164 (warm-transfer dialing) ------------------
+
+def test_to_e164_formats(main_mod):
+    f = main_mod._to_e164
+    assert f("2819750545") == "+12819750545"       # bare 10-digit US
+    assert f("(281) 975-0545") == "+12819750545"   # formatted 10-digit
+    assert f("12819750545") == "+12819750545"      # 11-digit leading 1
+    assert f("+12819750545") == "+12819750545"     # already E.164
+    assert f("  2819750545 ") == "+12819750545"    # whitespace
+    assert f("+447911123456") == "+447911123456"   # non-US E.164 left alone
+    assert f("") == "" and f(None) is None
+
+
+def test_onboard_prospect_normalizes_phone(main_mod):
+    from db.models import ContractorDB
+    db = main_mod.SessionLocal()
+    body = main_mod.ContractorOnboardApi(
+        id="p_phone", name="Bare Number Co", phone_number="(281) 975-0545",
+        trade=main_mod.Trade.HVAC, coverage_zips=["77380"], base_bid=0.0, is_prospect=True,
+    )
+    asyncio.run(main_mod.onboard_contractor(body, db=db, _admin=None))
+    assert db.query(ContractorDB).filter_by(id="p_phone").first().phone_number == "+12819750545"
+    db.close()
+
+
+def test_admin_edit_normalizes_phone(main_mod):
+    from db.models import ContractorDB
+    db = main_mod.SessionLocal()
+    db.add(ContractorDB(id="p_fix", name="Fix Me", phone_number="+10000000000", trade="plumbing",
+                        coverage_zips=["77380"], is_active=True, base_bid=0.0, approved=True,
+                        is_prospect=True, free_leads_remaining=2))
+    db.commit()
+    asyncio.run(main_mod.update_contractor_admin(
+        "p_fix", main_mod.ContractorAdminUpdateApi(phone_number="713-547-5457"),
+        db=db, _admin=None))
+    assert db.query(ContractorDB).filter_by(id="p_fix").first().phone_number == "+17135475457"
+    db.close()

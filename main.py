@@ -150,6 +150,24 @@ def _norm_phone(p: Optional[str]) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
+def _to_e164(p: Optional[str]) -> Optional[str]:
+    """Normalize a US phone number to E.164 (+1XXXXXXXXXX) so the warm-transfer
+    dialer can reliably reach it -- a bare 10-digit number is ambiguous to the
+    SIP/Twilio layer and can fail to dial. Already-+ numbers (any country) and
+    anything we can't confidently read are returned stripped but unchanged."""
+    if not p:
+        return p
+    s = p.strip()
+    if s.startswith("+"):
+        return s  # already E.164
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) == 10:
+        return "+1" + digits
+    if len(digits) == 11 and digits.startswith("1"):
+        return "+" + digits
+    return s  # unrecognized shape -- leave as entered rather than mangle it
+
+
 def _load_engine_from_db(db: Session) -> DispatchEngine:
     # Soft-deleted contractors are never loaded, so they can't be matched.
     rows = db.query(ContractorDB).filter(ContractorDB.is_deleted.isnot(True)).all()
@@ -1121,7 +1139,7 @@ async def partner_signup(body: PartnerSignupApi, db: Session = Depends(get_db)):
     row = ContractorDB(
         id=contractor_id,
         name=body.business_name.strip(),
-        phone_number=body.phone_number.strip(),
+        phone_number=_to_e164(body.phone_number),
         trade=body.trade.value,
         coverage_zips=[z.strip() for z in body.coverage_zips if z.strip()],
         is_active=False,  # off-call until they finish setup and choose to go live
@@ -1291,7 +1309,7 @@ async def onboard_contractor(c: ContractorOnboardApi, db: Session = Depends(get_
     # dispatch engine), so they never displace a registered, paying contractor.
     if c.is_prospect:
         row = ContractorDB(
-            id=c.id, name=c.name, phone_number=c.phone_number, trade=c.trade.value,
+            id=c.id, name=c.name, phone_number=_to_e164(c.phone_number), trade=c.trade.value,
             coverage_zips=c.coverage_zips, is_active=True, base_bid=c.base_bid,
             stripe_customer_id=None, reputation_score=c.reputation_score,
             has_valid_billing_mandate=False,
@@ -1462,7 +1480,7 @@ async def update_contractor_admin(contractor_id: str, body: ContractorAdminUpdat
     if body.name is not None:
         row.name = body.name
     if body.phone_number is not None:
-        row.phone_number = body.phone_number
+        row.phone_number = _to_e164(body.phone_number)
     if body.trade is not None:
         row.trade = body.trade.value
     if body.coverage_zips is not None:
